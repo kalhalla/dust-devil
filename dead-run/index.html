@@ -487,6 +487,21 @@ canvas { display: block; }
 #speedometer.show { display: block; }
 #speedometer .unit { font-size: 11px; opacity: 0.7; margin-left: 4px; }
 
+/* ===== CO-OP ===== */
+#coop-box { margin-top: 16px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+#coop-box .btn { font-size: 18px; padding: 12px 26px; }
+#coop-status { color: #000; background: #f4d03f; border: 3px solid #000; padding: 4px 14px; font-size: 14px; letter-spacing: 1px; display: none; max-width: 90vw; text-align: center; }
+#coop-link-row { display: none; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: center; }
+#coop-link { font: 14px monospace; padding: 9px 10px; border: 3px solid #000; width: min(72vw, 430px); background: #fff; color: #000; user-select: text; -webkit-user-select: text; }
+#coop-link-row .btn { font-size: 14px; padding: 9px 16px; }
+#mate-hud { position: fixed; top: 64px; left: 18px; z-index: 11; display: none; background: #000; color: #7fe3ff; border: 3px solid #7fe3ff; font-size: 13px; letter-spacing: 1px; padding: 3px 10px; pointer-events: none; }
+#mate-hud.show { display: block; }
+#mate-hud.down { color: #ff6a6a; border-color: #ff6a6a; }
+body.coop #boon-strip { top: 98px; }
+.guest-note { display: none; color: #7fe3ff; font-size: 15px; letter-spacing: 1px; margin-top: 16px; text-align: center; }
+body.guest .guest-note { display: block; }
+body.guest #restart-btn, body.guest #endless-btn, body.guest #newrun-btn { display: none; }
+
 /* ===== ROGUELIKE: draft, victory, boon strip ===== */
 #draft, #victory { background: rgba(10,6,10,0.88); display: none; padding: 16px; overflow-y: auto; }
 #victory h1 { font-size: clamp(44px, 9vw, 96px); color: #f4d03f; text-shadow: 5px 5px 0 #d62828, 9px 9px 0 #000; transform: rotate(-2deg); text-align: center; }
@@ -582,6 +597,11 @@ canvas { display: block; }
   <div class="title-main">DUST DEVIL</div>
   <div class="title-sub">DEAD RUN — A ROGUELIKE ARENA</div>
   <button class="btn" id="start-btn">RIDE OUT</button>
+  <div id="coop-box">
+    <button class="btn secondary" id="host-btn" type="button">HOST CO-OP</button>
+    <div id="coop-status"></div>
+    <div id="coop-link-row"><input id="coop-link" readonly aria-label="Room link"><button class="btn secondary" id="copy-btn" type="button">COPY LINK</button></div>
+  </div>
   <div class="controls-card" id="controls-card">
     <strong>WASD</strong> move &nbsp; <strong>MOUSE</strong> aim<br>
     <strong>CLICK / HOLD</strong> fire &nbsp; <strong>SHIFT</strong> sprint<br>
@@ -608,15 +628,18 @@ canvas { display: block; }
   <div id="victory-summary"></div>
   <button class="btn" id="endless-btn" style="margin-top:18px;">KEEP RIDING</button>
   <button class="btn secondary" id="newrun-btn" style="margin-top:14px;">NEW RUN</button>
+  <div class="guest-note">Waiting for the host to keep riding or start a new run.</div>
 </div>
 
 <div id="boon-strip"></div>
+<div id="mate-hud"></div>
 
 <div id="gameover" class="screen">
   <h1>VEX DOWN</h1>
   <p>The wasteland eats another bounty hunter.<br><span id="final-score">$0</span></p>
   <div id="bounty-summary"></div>
   <div id="run-summary"></div>
+  <div class="guest-note">Waiting for the host to start another round.</div>
   <button class="btn" id="restart-btn" style="margin-top:18px;">ANOTHER ROUND</button>
 </div>
 
@@ -642,6 +665,7 @@ canvas { display: block; }
 <script type="module">
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 
 // ==================== TOUCH ====================
 const isTouch = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
@@ -2384,6 +2408,8 @@ function loadVexModel() {
       vexRig.actions[key] = a; vexRig.weights[key] = 0;
     }
     vexRig.model = model;
+    vexRig.clips = {};
+    for (const key in vexRig.actions) vexRig.clips[key] = vexRig.actions[key].getClip();
     vexRig.ready = true;
   }, (err) => console.warn('Vex model: parse failed, keeping block rig', err));
 }
@@ -3082,6 +3108,15 @@ const BOONS = [
   { id:'debt',     r:'cursed', g:'☠', name:'BLOOD DEBT',     max:2, desc:'<b>Full heal</b> now.<br><b>The dead grow 20% tougher.</b>', apply(){ game.hp = game.maxHp; run.enemyHp *= 1.2; }, when(){ return game.hp < game.maxHp * 0.6; } },
 ];
 
+// The parts of a boon that change the shared world, not the player who took it.
+// The host applies these when the guest picks one.
+const WORLD_BOON = {
+  paper() { run.bountyMult += 0.5; run.cashMult += 0.5; },
+  coin()  { run.cashMult *= 2; run.bountyMult *= 2; run.enemySpeed *= 1.2; },
+  debt()  { run.enemyHp *= 1.2; },
+  scav()  { run.dropChance = Math.min(0.9, run.dropChance + 0.15); },
+};
+
 function boonAvailable(b) {
   if ((run.stacks[b.id] || 0) >= b.max) return false;
   if (b.when && !b.when()) return false;
@@ -3160,7 +3195,10 @@ function openDraft() {
   document.getElementById('draft-head').textContent = `WAVE ${game.wave} CLEARED`;
   document.getElementById('draft-sub').textContent = sub;
   draftChoices = rollBoons(game.waveHadBounty);
-  if (!draftChoices.length) { closeDraft(); return; }
+  document.querySelector('.draft-actions').style.display = '';
+  if (game.down) reviveLocal();
+  net.matePicked = false; net.hostPicked = false;
+  if (!draftChoices.length) { afterPick(''); return; }
   renderDraft();
   draftEl.style.display = 'flex';
 }
@@ -3172,7 +3210,35 @@ function pickBoon(i) {
   b.apply();
   run.stacks[b.id] = (run.stacks[b.id] || 0) + 1;
   sfxPickup();
-  closeDraft();
+  afterPick(b.id);
+}
+
+// solo: straight on. Co-op: the next wave starts once both players have picked.
+function afterPick(id) {
+  if (net.role === 'guest') {
+    net.out.push({ pk: id || '' });
+    showDraftWaiting();
+  } else if (net.role === 'host' && net.mateOn && !net.matePicked) {
+    net.hostPicked = true;
+    showDraftWaiting();
+  } else {
+    closeDraft();
+  }
+}
+function showDraftWaiting() {
+  document.getElementById('draft-cards').innerHTML = '';
+  document.getElementById('draft-head').textContent = 'WAITING FOR PARTNER';
+  document.getElementById('draft-sub').textContent = 'They are still choosing.';
+  document.querySelector('.draft-actions').style.display = 'none';
+  updateBoonStrip(); updateHUD(); updateWeaponBar();
+}
+function guestLeaveDraft() {
+  draftEl.style.display = 'none';
+  game.state = 'playing';
+  mouseDown = false;
+  if (!isTouch) document.getElementById('crosshair').style.display = 'block';
+  updateHUD(); updateWeaponBar(); updateBoonStrip();
+  clock.getDelta();
 }
 
 function closeDraft() {
@@ -3190,6 +3256,7 @@ function closeDraft() {
 
 document.getElementById('reroll-btn').addEventListener('click', () => {
   if (game.state !== 'draft' || game.score < rerollCost()) return;
+  if (net.role === 'guest') net.out.push({ sp: rerollCost() });
   game.score -= rerollCost();
   run.rerolls++;
   draftChoices = rollBoons(game.waveHadBounty);
@@ -3198,6 +3265,7 @@ document.getElementById('reroll-btn').addEventListener('click', () => {
 });
 document.getElementById('patch-btn').addEventListener('click', () => {
   if (game.state !== 'draft' || game.score < patchCost() || game.hp >= game.maxHp) return;
+  if (net.role === 'guest') net.out.push({ sp: patchCost() });
   game.score -= patchCost();
   run.patches++;
   healVex(35);
@@ -3329,7 +3397,7 @@ function showJoy(x, y, dx, dy) {
 function hideJoy() { joyLeftEl.classList.remove('active'); }
 
 function isUITouch(target) {
-  return target && target.closest && target.closest('#pause-btn, #pause-overlay, #title-screen, #gameover, #draft, #victory, #weapon-bar, #shoot-btn, #interact-btn');
+  return target && target.closest && target.closest('#pause-btn, #pause-overlay, #title-screen, #gameover, #draft, #victory, #coop-box, #weapon-bar, #shoot-btn, #interact-btn');
 }
 
 addEventListener('touchstart', (e) => {
@@ -3566,6 +3634,7 @@ const pauseOverlay = document.getElementById('pause-overlay');
 const weaponBar = document.getElementById('weapon-bar');
 
 function pauseGame() {
+  if (net.role !== 'solo') return;                     // a shared run cannot be paused
   if (game.state !== 'playing' || game.paused) return;
   game.paused = true;
   pauseOverlay.classList.add('show');
@@ -3656,9 +3725,22 @@ function aimDirFromVex(muzzlePos, spread = 0.04) {
 }
 
 function hitscan(from, dir, maxDist, damage, color) {
+  const crit = run.crit > 0 && Math.random() < run.crit;
+  const dmg = damage * run.gunDmg * (crit ? 3 : 1);
+  if (net.role === 'guest') {
+    // the host owns the enemies: draw the shot here, let the host land it
+    net.out.push({ s: [r2(from.x), r2(from.y), r2(from.z), r3(dir.x), r3(dir.z), maxDist, r2(dmg), run.pierce, crit ? 1 : 0] });
+    hitscanCore(from, dir, maxDist, 0, run.pierce, crit, color, false, 'g');
+    return;
+  }
+  hitscanCore(from, dir, maxDist, dmg, run.pierce, crit, color, true, 'h');
+}
+
+function hitscanCore(from, dir, maxDist, dmg, pierce, crit, color, apply, by) {
   // collect every body on the line, nearest first, then spend pierce on them
   const hits = [];
   for (const e of game.enemies) {
+    if (e.dead) continue;
     const ePos = e.mesh.position.clone();
     ePos.y = from.y;
     const toE = new THREE.Vector3().subVectors(ePos, from);
@@ -3672,19 +3754,22 @@ function hitscan(from, dir, maxDist, damage, color) {
     if (perp < radius) hits.push({ e, proj, point: closest });
   }
   hits.sort((a, b) => a.proj - b.proj);
-  const taken = hits.slice(0, 1 + run.pierce);
-  const stopped = hits.length > 0 && taken.length === hits.length && taken.length <= run.pierce
+  const taken = hits.slice(0, 1 + pierce);
+  const stopped = hits.length > 0 && hits.length <= pierce
     ? maxDist : (taken.length ? taken[taken.length - 1].proj : maxDist);
   const endPoint = from.clone().add(dir.clone().multiplyScalar(stopped));
-  const crit = run.crit > 0 && Math.random() < run.crit;
   spawnTracer(from, endPoint, crit ? 0xff5533 : color);
+  if (net.role === 'host' && net.mateOn && by === 'h') {
+    net.out.push({ tr: [r2(from.x), r2(from.y), r2(from.z), r2(endPoint.x), r2(endPoint.y), r2(endPoint.z), crit ? 1 : 0] });
+  }
 
   for (const h of taken) {
-    if (h.e.hp <= 0) continue;
-    h.e.hp -= damage * run.gunDmg * (crit ? 3 : 1);
+    if (h.e.hp <= 0 && apply) continue;
     spawnHitSpark(h.point, crit ? 0xff5533 : undefined);
     h.e.hitFlash = crit ? 0.3 : 0.15;
-    if (h.e.hp <= 0) killEnemy(h.e);
+    if (!apply) continue;
+    h.e.hp -= dmg;
+    if (h.e.hp <= 0) killEnemy(h.e, 'shot', by);
   }
 }
 
@@ -3716,42 +3801,56 @@ function swingSword() {
   const pos = vex.position.clone(); pos.y = 0.8;
   spawnSwordArc(facing, pos);
   game.shakeIntensity = Math.max(game.shakeIntensity, 0.2);
-  // hit detection — front cone
-  for (const e of game.enemies) {
-    const toE = new THREE.Vector3().subVectors(e.mesh.position, vex.position);
-    toE.y = 0;
-    const dist = toE.length();
-    if (dist > 2.8 * run.bladeReach) continue;
-    const angleToE = Math.atan2(toE.x, toE.z);
-    let angleDiff = Math.abs(((angleToE - facing + Math.PI) % (Math.PI * 2)) - Math.PI);
-    if (Number.isNaN(angleDiff)) angleDiff = 0;
-    if (angleDiff < Math.PI / 2.3) {
-      if (e.hp <= 0) continue;
-      e.hp -= 5 * run.bladeDmg;
-      e.hitFlash = 0.2;
-      spawnHitSpark(e.mesh.position.clone().setY(1), 0xff4422);
-      if (e.hp <= 0) killEnemy(e, 'blade');
-    }
+  const reach = 2.8 * run.bladeReach, dmg = 5 * run.bladeDmg;
+  if (net.role === 'guest') net.out.push({ b: [r2(vex.position.x), r2(vex.position.z), r2(facing), r2(reach), r2(dmg)] });
+  else {
+    if (net.role === 'host' && net.mateOn) net.out.push({ sw: [r2(vex.position.x), r2(vex.position.z), r2(facing)] });
+    bladeHit(vex.position, facing, reach, dmg, 'h');
   }
   // sword swing animation
   weapon.swordSwingTime = 0.3;
 }
 
-function killEnemy(e, cause = 'shot') {
+// front-cone hit test for a blade swing from `origin`
+function bladeHit(origin, facing, reach, dmg, by) {
+  for (const e of game.enemies.slice()) {
+    if (e.dead || e.hp <= 0) continue;
+    const toE = new THREE.Vector3().subVectors(e.mesh.position, origin);
+    toE.y = 0;
+    const dist = toE.length();
+    if (dist > reach) continue;
+    const angleToE = Math.atan2(toE.x, toE.z);
+    let angleDiff = Math.abs(((angleToE - facing + Math.PI) % (Math.PI * 2)) - Math.PI);
+    if (Number.isNaN(angleDiff)) angleDiff = 0;
+    if (angleDiff < Math.PI / 2.3) {
+      e.hp -= dmg;
+      e.hitFlash = 0.2;
+      spawnHitSpark(e.mesh.position.clone().setY(1), 0xff4422);
+      if (e.hp <= 0) killEnemy(e, 'blade', by);
+    }
+  }
+}
+
+function killEnemy(e, cause = 'shot', by = 'h') {
   if (e.dead) return;
   e.dead = true;
   game.kills++;
-  if (cause === 'blade' && run.bladeHeal > 0) healVex(run.bladeHeal);
+  if (by === 'h' && cause === 'blade' && run.bladeHeal > 0) healVex(run.bladeHeal);
+  let paidOut = 0;
   spawnDeathBurst(e.mesh.position.clone().setY(1));
   if (cause === 'truck') sfxSplatter();
   else sfxZombieDie();
   const chainKills = [];
+  if (e.exploder && net.role === 'host' && net.mateOn && !mate.down) {
+    const md = Math.hypot(e.mesh.position.x - mate.pos.x, e.mesh.position.z - mate.pos.z);
+    if (md < 3.5) net.mateDmgB += (3.5 - md) * 12;
+  }
   if (e.exploder) {
     sfxExplosion();
     spawnRadExplosion(e.mesh.position.clone().setY(1));
     const d = e.mesh.position.distanceTo(vex.position);
     if (d < 3.5) {
-      if (!player.inVehicle) game.hp -= (3.5 - d) * 12 * run.blastTaken;
+      if (!player.inVehicle && !game.down) game.hp -= (3.5 - d) * 12 * run.blastTaken;
       game.shakeIntensity = Math.max(game.shakeIntensity, 0.4);
     }
     for (const o of game.enemies) {
@@ -3768,6 +3867,7 @@ function killEnemy(e, cause = 'shot') {
     // BIG payout — bounty claimed
     sfxBounty();
     const paid = addCash(e.bounty.value * run.bountyMult);
+    paidOut = paid;
     game.bountiesClaimed.add(e.bounty.id);
     game.claimedLog.push({ name: e.bounty.name, value: paid });
     game.bountyAlive = false;
@@ -3787,7 +3887,8 @@ function killEnemy(e, cause = 'shot') {
   if (Math.random() < 0.25) showKillFlash();
   if (Math.random() < 0.18) showVexDialogue();
   // bodies caught in a blast go down with it (and chain if they are bombers)
-  for (const o of chainKills) killEnemy(o, 'blast');
+  if (net.role === 'host' && net.mateOn) net.out.push({ k: [e.id, by, cause, paidOut] });
+  for (const o of chainKills) killEnemy(o, 'blast', by);
 }
 
 // ==================== AMMO PICKUPS ====================
@@ -3819,6 +3920,7 @@ function spawnAmmoPickup(pos) {
   stripPointLights(p);
   scene.add(p);
   game.pickups.push({
+    id: ++net.pid,
     mesh: p,
     bobPhase: Math.random() * Math.PI * 2,
     lifetime: 25
@@ -3828,7 +3930,7 @@ function spawnAmmoPickup(pos) {
 // ==================== ENEMIES SPAWN ====================
 function spawnEnemy() {
   let e;
-  const totalToSpawn = 4 + game.wave * 2;
+  const totalToSpawn = waveSize();
   const spawnedSoFar = totalToSpawn - game.enemiesToSpawn;
   const lastSpawn = game.enemiesToSpawn === 1;
   // Bounty appears mid-wave: needs at least 2 regulars first, 30% per spawn,
@@ -3852,13 +3954,16 @@ function spawnEnemy() {
   }
   // the dead get tougher, quicker and meaner each wave
   const w = game.wave - 1;
-  e.hp *= (1 + w * 0.14) * run.enemyHp;
+  e.hp *= (1 + w * 0.14) * run.enemyHp * (netCoop() ? 1.25 : 1);
+  e.id = ++net.eid;
+  e.kind = e.bounty ? 'B:' + e.bounty.id + ':' + (e.boss ? 1 : 0) : e.type;
   e.speed *= Math.min(1.5, 1 + w * 0.035) * run.enemySpeed;
   e.dmgScale = 1 + w * 0.06;
   // ring them around Vex, not the map centre, so the arena follows her
   const a = Math.random() * Math.PI * 2;
   const r = 15 + Math.random() * 4;
-  let sx = vex.position.x + Math.cos(a)*r, sz = vex.position.z + Math.sin(a)*r;
+  const anchorPos = spawnAnchor();
+  let sx = anchorPos.x + Math.cos(a)*r, sz = anchorPos.z + Math.sin(a)*r;
   const sd = Math.hypot(sx, sz);
   if (sd > PLAY_RADIUS - 2) { sx *= (PLAY_RADIUS - 2) / sd; sz *= (PLAY_RADIUS - 2) / sd; }
   e.mesh.position.set(sx, 0, sz);
@@ -3893,14 +3998,16 @@ function startWave() {
     showWaveBanner();
   }
   game.bountyAlive = false;
-  game.enemiesToSpawn = 4 + game.wave * 2;
+  game.enemiesToSpawn = waveSize();
   // delay first spawn so poster has time to land
   game.spawnTimer = game.pendingBounty ? 2.0 : 0.4;
 }
 
 // ==================== UI ====================
 function updateHUD() {
-  document.getElementById('health').textContent = `❤ HP ${Math.max(0, Math.ceil(game.hp))} / ${game.maxHp}`;
+  document.getElementById('health').textContent = game.down
+    ? `✖ DOWN — REVIVE ${Math.round(Math.min(1, game.reviveT / REVIVE_TIME) * 100)}%`
+    : `❤ HP ${Math.max(0, Math.ceil(game.hp))} / ${game.maxHp}`;
   document.getElementById('score').textContent = `$${game.score}`;
   document.getElementById('wave').textContent = `WAVE ${game.wave}${game.endless ? '' : ' / ' + FINAL_WAVE}`;
 }
@@ -3958,6 +4065,7 @@ function showKillFlash() {
 }
 
 function showWaveBanner() {
+  if (net.role === 'host' && net.mateOn) net.out.push({ wb: 1 });
   const d = document.getElementById('dialogue');
   d.textContent = `WAVE ${game.wave} — INCOMING!`;
   d.style.display = 'block';
@@ -4013,6 +4121,7 @@ function getBountySilhouette(bounty) {
 }
 
 function showWantedPoster(bounty) {
+  if (net.role === 'host' && net.mateOn) net.out.push({ po: bounty.id });
   const el = document.getElementById('wanted-poster');
   const portraitBg = colorToCSS(bounty.color);
   el.innerHTML = `
@@ -4053,6 +4162,10 @@ function startGame() {
   game.paused = false;
   run = freshRun();
   game.recorded = false;
+  game.down = false; game.reviveT = 0; game.mv = 0;
+  if (vexRig.model) { vexRig.model.rotation.x = 0; vexRig.model.position.y = 0; }
+  for (const key in anchor) anchor[key].visible = true;
+  if (net.role === 'host') { net.rid = 1 + Math.floor(Math.random() * 1e9); net.mateDmgC = 0; net.mateDmgB = 0; net.out.length = 0; }
   game.maxHp = 100;
   game.hp = 100;
   game.score = 0;
@@ -4102,7 +4215,8 @@ function startGame() {
     document.getElementById('shoot-btn').classList.add('show');
   }
   releaseAllButtons();
-  startWave();
+  if (net.role === 'guest') vex.position.set(2.5, 0, 2.5);
+  else startWave();
   updateHUD();
   updateWeaponBar();
   clock.getDelta();
@@ -4222,6 +4336,379 @@ function tickPerf() {
   }
 }
 
+// ==================== ONLINE CO-OP ====================
+// Two players, one room. The host runs the whole simulation (waves, enemies, cash).
+// The guest moves and aims locally, sends its shots and swings to the host, and
+// draws the world from the host's snapshots. Each player owns their own HP and boons.
+const REVIVE_TIME = 3;
+const net = {
+  role: 'solo', ws: null, room: '', mateOn: false, out: [],
+  rid: 0, eid: 0, pid: 0, sendT: 0,
+  mateDmgC: 0, mateDmgB: 0, seenDc: 0, seenDb: 0,
+  matePicked: false, hostPicked: false,
+};
+const r1 = v => Math.round(v * 10) / 10;
+const r2 = v => Math.round(v * 100) / 100;
+const r3 = v => Math.round(v * 1000) / 1000;
+const WEAPONS = ['pistols', 'minigun', 'sword'];
+function netCoop() { return net.role !== 'solo' && net.mateOn; }
+function waveSize() { return Math.round((4 + game.wave * 2) * (netCoop() ? 1.6 : 1)); }
+
+// ---- the partner's avatar ----
+const mate = {
+  group: new THREE.Group(), pos: new THREE.Vector3(2.5, 0, 2.5),
+  tx: 2.5, tz: 2.5, tf: 0, mv: 0, w: 0, down: false, hp: 100, max: 100, pr: 1, th: 0,
+  model: null, mixer: null, run: null, runW: 0,
+};
+{
+  const stand = new THREE.Mesh(new THREE.CapsuleGeometry(0.35, 1.1, 4, 10), toonMat(0x7fe3ff));
+  stand.position.y = 0.95; stand.castShadow = true;
+  mate.fallback = stand; mate.group.add(stand);
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.62, 0.8, 28),
+    new THREE.MeshBasicMaterial({ color: 0x7fe3ff, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }));
+  ring.rotation.x = -Math.PI / 2; ring.position.y = 0.05;
+  mate.ring = ring; mate.group.add(ring);
+  const tag = makeNameLabel('PARTNER'); tag.scale.set(2.1, 0.4, 1); tag.position.y = 2.75;
+  mate.group.add(tag);
+  mate.group.visible = false;
+  scene.add(mate.group);
+}
+function buildMateModel() {
+  if (mate.model || !vexRig.ready) return;
+  const m = cloneSkinned(vexRig.model);
+  m.rotation.set(0, 0, 0); m.position.set(0, 0, 0);
+  m.traverse(o => {
+    if (o.isSkinnedMesh && o.material.isMeshToonMaterial) { o.material = o.material.clone(); o.material.color.set(0x9fdcff); }
+    if (o.isSkinnedMesh) o.frustumCulled = false;
+  });
+  mate.model = m; mate.group.add(m); mate.fallback.visible = false;
+  mate.mixer = new THREE.AnimationMixer(m);
+  if (vexRig.clips && vexRig.clips.run) { mate.run = mate.mixer.clipAction(vexRig.clips.run); mate.run.setEffectiveWeight(0); mate.run.play(); }
+}
+function updateMate(dt) {
+  mate.group.visible = net.mateOn && game.state !== 'title';
+  if (!mate.group.visible) return;
+  buildMateModel();
+  const k = Math.min(1, dt * 14);
+  mate.pos.x += (mate.tx - mate.pos.x) * k;
+  mate.pos.z += (mate.tz - mate.pos.z) * k;
+  mate.group.position.set(mate.pos.x, 0, mate.pos.z);
+  let da = mate.tf - mate.group.rotation.y;
+  da = Math.atan2(Math.sin(da), Math.cos(da));
+  mate.group.rotation.y += da * k;
+  mate.ring.material.color.set(mate.down ? 0xff4444 : 0x7fe3ff);
+  if (mate.model) {
+    mate.model.rotation.x = mate.down ? -1.4 : 0;
+    mate.model.position.y = mate.down ? 0.25 : 0;
+    mate.runW += ((mate.mv && !mate.down ? 1 : 0) - mate.runW) * Math.min(1, dt * 12);
+    if (mate.run) mate.run.setEffectiveWeight(mate.runW);
+    mate.mixer.update(dt);
+  }
+}
+
+// ---- who the dead go for ----
+function pickTarget(from) {
+  let best = null, bd = Infinity;
+  if (!game.down) { bd = Math.hypot(from.x - vex.position.x, from.z - vex.position.z); best = { who: 'h', pos: vex.position }; }
+  if (net.role === 'host' && net.mateOn && !mate.down) {
+    const d = Math.hypot(from.x - mate.pos.x, from.z - mate.pos.z);
+    if (d < bd) best = { who: 'g', pos: mate.pos };
+  }
+  return best;
+}
+function spawnAnchor() {
+  const opts = [];
+  if (!game.down) opts.push(vex.position);
+  if (net.role === 'host' && net.mateOn && !mate.down) opts.push(mate.pos);
+  return opts.length ? opts[Math.floor(Math.random() * opts.length)] : vex.position;
+}
+
+// ---- down and revive ----
+function goDown() {
+  game.down = true; game.hp = 0; game.reviveT = 0;
+  targetMarker.visible = false;
+  const d = document.getElementById('dialogue');
+  d.textContent = 'VEX DOWN — HOLD ON'; d.style.display = 'block'; dialogueTimer = 2.5;
+  updateHUD();
+}
+function reviveLocal() {
+  game.down = false; game.reviveT = 0;
+  game.hp = Math.max(1, Math.ceil(game.maxHp * 0.3));
+  updateHUD();
+}
+// returns true when the run has just ended
+function coopDownStep(dt) {
+  if (vexRig.model) { vexRig.model.rotation.x = game.down ? -1.4 : 0; vexRig.model.position.y = game.down ? 0.25 : 0; }
+  for (const key in anchor) anchor[key].visible = !game.down;
+  if (!game.down) return false;
+  if (net.role === 'host' && (!net.mateOn || mate.down)) { updateHUD(); gameOver(); return true; }
+  const near = net.mateOn && !mate.down && Math.hypot(mate.pos.x - vex.position.x, mate.pos.z - vex.position.z) < 2.2;
+  game.reviveT = near ? game.reviveT + dt : Math.max(0, game.reviveT - dt * 0.5);
+  if (game.reviveT >= REVIVE_TIME) reviveLocal();
+  else updateHUD();
+  return false;
+}
+
+// ---- guest: draw the host's world ----
+function guestEnemyStep(e, dt) {
+  const k = Math.min(1, dt * 12);
+  if (e.tx !== undefined) {
+    e.mesh.position.x += (e.tx - e.mesh.position.x) * k;
+    e.mesh.position.z += (e.tz - e.mesh.position.z) * k;
+    e.mesh.rotation.y = e.try;
+  }
+  e.bobPhase += dt * (e.type === 'bomber' ? 6 : 4);
+  e.mesh.position.y = Math.abs(Math.sin(e.bobPhase)) * (e.type === 'brute' ? 0.08 : 0.15);
+  e.mesh.rotation.z = Math.sin(e.bobPhase) * 0.08;
+  if (e.hitFlash > 0) { e.hitFlash -= dt; e.mesh.scale.setScalar(e.scale * (1 + e.hitFlash * 0.4)); }
+  else e.mesh.scale.setScalar(e.scale);
+}
+function makeEnemyOfKind(kind) {
+  if (kind.startsWith('B:')) {
+    const parts = kind.split(':');
+    const bounty = bountyRoster.find(x => x.id === parts[1]);
+    if (!bounty) return makeRadWalker();
+    const e = makeBountyEnemy(bounty);
+    if (parts[2] === '1') { e.scale *= 1.15; e.boss = true; }
+    return e;
+  }
+  return (kind === 'bomber' ? makeRadBomber : kind === 'brute' ? makeRadBrute : makeRadWalker)();
+}
+function guestSyncEnemies(list) {
+  const seen = new Set();
+  for (const row of list) {
+    const id = row[0]; seen.add(id);
+    let e = game.enemies.find(x => x.id === id);
+    if (!e) {
+      e = makeEnemyOfKind(row[1]);
+      e.id = id; e.kind = row[1]; e.bobPhase = Math.random() * 6.28; e.hitFlash = 0;
+      e.mesh.position.set(row[2], 0, row[3]);
+      e.mesh.scale.setScalar(e.scale);
+      stripPointLights(e.mesh);
+      scene.add(e.mesh);
+      game.enemies.push(e);
+    }
+    e.tx = row[2]; e.tz = row[3]; e.try = row[4];
+  }
+  for (const e of game.enemies.slice()) {
+    if (!seen.has(e.id)) { scene.remove(e.mesh); e.dead = true; }
+  }
+  game.enemies = game.enemies.filter(e => !e.dead);
+}
+function guestSyncPickups(list) {
+  const seen = new Set();
+  for (const row of list) {
+    seen.add(row[0]);
+    if (game.pickups.some(p => p.id === row[0])) continue;
+    const m = makeAmmoPickup();
+    m.position.set(row[1], 0.05, row[2]);
+    stripPointLights(m);
+    scene.add(m);
+    game.pickups.push({ id: row[0], mesh: m, bobPhase: Math.random() * 6.28, lifetime: 999 });
+  }
+  for (let i = game.pickups.length - 1; i >= 0; i--) {
+    if (!seen.has(game.pickups[i].id)) { scene.remove(game.pickups[i].mesh); game.pickups.splice(i, 1); }
+  }
+}
+function guestKill(id, by, cause, paid) {
+  const e = game.enemies.find(x => x.id === id);
+  if (!e) return;
+  e.dead = true;
+  const at = e.mesh.position.clone().setY(1);
+  spawnDeathBurst(at);
+  sfxZombieDie();
+  if (e.exploder) { sfxExplosion(); spawnRadExplosion(at); }
+  if (e.bounty) {
+    sfxBounty();
+    game.claimedLog.push({ name: e.bounty.name, value: paid });
+    game.waveHadBounty = true;
+    showBountyClaim(e.bounty, paid);
+    spawnRadExplosion(at);
+    game.shakeIntensity = Math.max(game.shakeIntensity, 0.5);
+  }
+  scene.remove(e.mesh);
+  game.enemies = game.enemies.filter(x => x !== e);
+  if (by === 'g') {
+    if (cause === 'blade' && run.bladeHeal > 0) healVex(run.bladeHeal);
+    if (Math.random() < 0.25) showKillFlash();
+    if (Math.random() < 0.18) showVexDialogue();
+  }
+}
+function guestEvent(ev) {
+  if (ev.tr) spawnTracer(new THREE.Vector3(ev.tr[0], ev.tr[1], ev.tr[2]), new THREE.Vector3(ev.tr[3], ev.tr[4], ev.tr[5]), ev.tr[6] ? 0xff5533 : undefined);
+  else if (ev.k) guestKill(ev.k[0], ev.k[1], ev.k[2], ev.k[3]);
+  else if (ev.po) { const bounty = bountyRoster.find(x => x.id === ev.po); if (bounty) showWantedPoster(bounty); }
+  else if (ev.wb) showWaveBanner();
+  else if (ev.sw) { spawnSwordArc(ev.sw[2], new THREE.Vector3(ev.sw[0], 0.8, ev.sw[1])); sfxSword(); }
+  else if (ev.am) { weapon.pistolAmmo = Math.min(run.ammoMax, weapon.pistolAmmo + run.ammoPerPickup); updateWeaponBar(); sfxPickup(); }
+}
+function onSnap(m) {
+  // partner (the host)
+  mate.tx = m.h[0]; mate.tz = m.h[1]; mate.tf = m.h[2]; mate.w = m.h[3]; mate.mv = m.h[4];
+  mate.down = !!m.h[5]; mate.hp = m.h[6]; mate.max = m.h[7];
+  if (m.st === 'title') {
+    if (game.state !== 'title') guestToTitle('The host ended the run.');
+    return;
+  }
+  if (m.rid !== net.rid) {                 // a new run, or we have just joined one
+    net.rid = m.rid; net.seenDc = m.dc; net.seenDb = m.db;
+    startGame();
+  }
+  game.wave = m.wave; game.endless = !!m.en;
+  game.score = m.cash; game.earned = m.earned; game.kills = m.kills;
+  // damage the host's enemies dealt to this player
+  const dC = m.dc - net.seenDc, dB = m.db - net.seenDb;
+  net.seenDc = m.dc; net.seenDb = m.db;
+  if (game.state === 'playing' && !game.down) {
+    if (dC > 0) { game.hp -= dC; game.shakeIntensity = Math.max(game.shakeIntensity, 0.15); }
+    if (dB > 0) { game.hp -= dB * run.blastTaken; game.shakeIntensity = Math.max(game.shakeIntensity, 0.4); }
+  }
+  guestSyncEnemies(m.e);
+  guestSyncPickups(m.p);
+  for (const ev of m.ev) guestEvent(ev);
+  // follow the host through the run's screens
+  if (m.st === 'playing' && game.state === 'draft') guestLeaveDraft();
+  else if (m.st === 'draft' && game.state !== 'draft') {
+    document.getElementById('victory').style.display = 'none';
+    document.getElementById('boon-strip').classList.add('show');
+    weaponBar.classList.add('show');
+    if (isTouch) { pauseBtn.classList.add('show'); document.getElementById('shoot-btn').classList.add('show'); }
+    game.state = 'playing';
+    openDraft();
+  }
+  else if (m.st === 'won' && game.state !== 'won') victory();
+  else if (m.st === 'dead' && game.state !== 'dead') gameOver();
+  updateHUD();
+}
+function onGuest(m) {
+  const p = m.p;
+  mate.tx = p[0]; mate.tz = p[1]; mate.tf = p[2]; mate.w = p[3]; mate.mv = p[4];
+  mate.down = !!p[5]; mate.hp = p[6]; mate.max = p[7]; mate.pr = p[8]; mate.th = p[9];
+  for (const ev of m.ev) {
+    if (ev.pk !== undefined) { net.matePicked = true; if (WORLD_BOON[ev.pk]) WORLD_BOON[ev.pk](); }
+    else if (ev.sp) { if (game.score >= ev.sp) { game.score -= ev.sp; if (game.state === 'draft') renderDraftIfOpen(); } }
+    else if (game.state !== 'playing') continue;
+    else if (ev.s) {
+      const s = ev.s;
+      hitscanCore(new THREE.Vector3(s[0], s[1], s[2]), new THREE.Vector3(s[3], 0, s[4]).normalize(), s[5], s[6], s[7], !!s[8], undefined, true, 'g');
+    }
+    else if (ev.b) {
+      const o = new THREE.Vector3(ev.b[0], 0, ev.b[1]);
+      spawnSwordArc(ev.b[2], o.clone().setY(0.8)); sfxSword();
+      bladeHit(o, ev.b[2], ev.b[3], ev.b[4], 'g');
+    }
+  }
+}
+function renderDraftIfOpen() {
+  if (draftEl.style.display === 'flex' && document.getElementById('draft-cards').children.length) renderDraft();
+}
+
+// ---- transport ----
+function netSend(obj) { if (net.ws && net.ws.readyState === 1) net.ws.send(JSON.stringify(obj)); }
+function netTick(dt) {
+  updateMate(dt);
+  const hud = document.getElementById('mate-hud');
+  const show = netCoop() && game.state !== 'title';
+  hud.classList.toggle('show', show);
+  if (show) {
+    hud.classList.toggle('down', mate.down);
+    hud.textContent = mate.down ? 'PARTNER DOWN — STAND ON THEM' : `PARTNER ❤ ${Math.max(0, Math.ceil(mate.hp))} / ${mate.max}`;
+  }
+  if (net.role === 'solo') return;
+  if (net.role === 'host') {
+    if (game.state === 'draft' && net.hostPicked && (net.matePicked || !net.mateOn)) closeDraft();
+    if (game.state === 'playing' && game.down && !net.mateOn) gameOver();
+  }
+  net.sendT -= dt;
+  if (net.sendT > 0 || !net.mateOn) return;
+  net.sendT = 1 / 15;
+  const me = [r2(vex.position.x), r2(vex.position.z), r2(game.vexFacing), WEAPONS.indexOf(weapon.current), game.mv || 0, game.down ? 1 : 0, Math.ceil(game.hp), game.maxHp];
+  if (net.role === 'host') {
+    netSend({
+      t: 's', rid: net.rid, st: game.state, wave: game.wave, en: game.endless ? 1 : 0,
+      cash: game.score, earned: game.earned, kills: game.kills,
+      dc: r1(net.mateDmgC), db: r1(net.mateDmgB), h: me,
+      e: game.enemies.filter(e => !e.dead).map(e => [e.id, e.kind, r1(e.mesh.position.x), r1(e.mesh.position.z), r2(e.mesh.rotation.y)]),
+      p: game.pickups.map(p => [p.id, r1(p.mesh.position.x), r1(p.mesh.position.z)]),
+      ev: net.out.splice(0),
+    });
+  } else {
+    me.push(run.pickupRad, run.thorns);
+    netSend({ t: 'g', p: me, ev: net.out.splice(0) });
+  }
+}
+const coopStatus = document.getElementById('coop-status');
+function setCoopStatus(text) { coopStatus.textContent = text; coopStatus.style.display = text ? 'block' : 'none'; }
+function netDrop(why) {
+  const was = net.role;
+  if (net.ws) { net.ws.onclose = null; net.ws.onmessage = null; try { net.ws.close(); } catch (err) {} }
+  net.ws = null; net.mateOn = false; net.out.length = 0;
+  document.body.classList.remove('coop', 'guest');
+  if (was === 'guest') { net.role = 'solo'; guestToTitle(why); }
+  else { net.role = 'solo'; setCoopStatus(why); document.getElementById('coop-link-row').style.display = 'none'; hostBtn.style.display = ''; }
+}
+function guestToTitle(why) {
+  net.rid = 0;
+  game.paused = true;                                // lets the quit handler run its clean-up
+  document.getElementById('quit-btn').click();
+  document.getElementById('gameover').style.display = 'none';
+  document.getElementById('victory').style.display = 'none';
+  draftEl.style.display = 'none';
+  setCoopStatus(why);
+}
+function netConnect(role, room) {
+  let ws;
+  try {
+    ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws/${room}?role=${role}`);
+  } catch (err) { setCoopStatus('Co-op needs the hosted version of the game.'); return; }
+  net.ws = ws; net.role = role; net.room = room; net.mateOn = false;
+  document.body.classList.add('coop');
+  document.body.classList.toggle('guest', role === 'guest');
+  let opened = false;
+  ws.onopen = () => {
+    opened = true;
+    setCoopStatus(role === 'host' ? `ROOM ${room} OPEN — SEND THE LINK, THEN RIDE OUT` : `IN ROOM ${room} — WAITING FOR THE HOST`);
+  };
+  ws.onmessage = (e) => {
+    let m; try { m = JSON.parse(e.data); } catch (err) { return; }
+    if (m.t === 'peer') {
+      net.mateOn = !!m.on;
+      if (role === 'host') {
+        setCoopStatus(m.on ? 'PARTNER CONNECTED — RIDE OUT' : 'PARTNER LEFT — YOU ARE RIDING ALONE');
+        if (m.on) { net.mateDmgC = 0; net.mateDmgB = 0; net.out.length = 0; mate.down = false; }
+      } else if (!m.on) netDrop('The host left the room.');
+      else if (game.state === 'title') setCoopStatus(`IN ROOM ${room} — WAITING FOR THE HOST TO RIDE OUT`);
+    }
+    else if (m.t === 's' && role === 'guest') onSnap(m);
+    else if (m.t === 'g' && role === 'host') onGuest(m);
+  };
+  ws.onclose = () => netDrop(opened ? 'Connection to the room was lost.' : (role === 'guest' ? 'Could not join: the room is full or has closed.' : 'Co-op is not available here. Use the hosted version.'));
+}
+const hostBtn = document.getElementById('host-btn');
+const joinRoom = (new URLSearchParams(location.search).get('room') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+if (joinRoom) {
+  hostBtn.textContent = `JOIN ROOM ${joinRoom}`;
+  document.getElementById('start-btn').style.display = 'none';
+}
+hostBtn.addEventListener('click', () => {
+  ensureAudio();
+  if (net.role !== 'solo') return;
+  hostBtn.style.display = 'none';
+  if (joinRoom) { netConnect('guest', joinRoom); return; }
+  const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let room = '';
+  for (let i = 0; i < 5; i++) room += abc[Math.floor(Math.random() * abc.length)];
+  netConnect('host', room);
+  document.getElementById('coop-link').value = `${location.origin}${location.pathname}?room=${room}`;
+  document.getElementById('coop-link-row').style.display = 'flex';
+});
+document.getElementById('copy-btn').addEventListener('click', () => {
+  const input = document.getElementById('coop-link');
+  input.select();
+  const done = () => { document.getElementById('copy-btn').textContent = 'COPIED'; };
+  try { navigator.clipboard.writeText(input.value).then(done, () => {}); } catch (err) { /* the link stays selected for a manual copy */ }
+});
+
 // ==================== UPDATE LOOP ====================
 const clock = new THREE.Clock();
 
@@ -4230,7 +4717,7 @@ function update(dt) {
   if (game.paused) return;
 
   // combine input sources for shooting (suppressed while in vehicle)
-  game.shooting = (mouseDown || btnState.shoot) && !player.inVehicle;
+  game.shooting = (mouseDown || btnState.shoot) && !player.inVehicle && !game.down;
 
   updateMouseWorld();
 
@@ -4264,7 +4751,9 @@ function update(dt) {
 
   // touch users get a single comfortable speed (no shift key)
   const speed = (sprint ? 9 : (isTouch ? 7.5 : 6)) * run.moveSpeed;
+  if (game.down) { inputX = 0; inputZ = 0; }
   const inputMag = Math.hypot(inputX, inputZ);
+  game.mv = inputMag > 0.05 ? 2 : 0;
 
   if (inputMag > 0.05) {
     vex.position.x += inputX * speed * dt;
@@ -4400,7 +4889,9 @@ function update(dt) {
   } // end if (!player.inVehicle)
 
   // ---- enemy spawning ----
-  if (game.enemiesToSpawn > 0) {
+  if (net.role === 'guest') {
+    // the host runs the waves
+  } else if (game.enemiesToSpawn > 0) {
     game.spawnTimer -= dt;
     if (game.spawnTimer <= 0) {
       spawnEnemy();
@@ -4429,6 +4920,7 @@ function update(dt) {
   // ---- enemy update ----
   for (const e of game.enemies.slice()) {
     if (e.dead) continue;
+    if (net.role === 'guest') { guestEnemyStep(e, dt); continue; }
     // truck splatter — always runs, even with poster up (lets you keep splatting)
     if (player.inVehicle) {
       const tdx = e.mesh.position.x - truckState.position.x;
@@ -4456,11 +4948,12 @@ function update(dt) {
       }
     }
 
-    let d = e.mesh.position.distanceTo(vex.position);
+    const tgt = pickTarget(e.mesh.position);
+    let d = tgt ? e.mesh.position.distanceTo(tgt.pos) : 999;
 
-    if (!game.wantedShown) {
-      // path toward Vex
-      const toVex = new THREE.Vector3().subVectors(vex.position, e.mesh.position);
+    if (!game.wantedShown && tgt) {
+      // path toward the nearest standing player
+      const toVex = new THREE.Vector3().subVectors(tgt.pos, e.mesh.position);
       toVex.y = 0;
       d = toVex.length();
       if (d > 0.01) {
@@ -4475,7 +4968,13 @@ function update(dt) {
       // attack — only when on foot
       const attackRange = e.type === 'brute' ? 1.6 : 1.2;
       const dmgPerSec = e.type === 'brute' ? 35 : 25;
-      if (!player.inVehicle && d < attackRange && !e.dead) {
+      if (tgt.who === 'g' && d < attackRange && !e.dead) {
+        net.mateDmgC += dmgPerSec * (e.dmgScale || 1) * dt;
+        if (mate.th > 0) {
+          e.hp -= mate.th * dt;
+          if (e.hp <= 0) { killEnemy(e, 'thorns', 'g'); continue; }
+        }
+      } else if (tgt.who === 'h' && !player.inVehicle && d < attackRange && !e.dead) {
         game.hp -= dmgPerSec * (e.dmgScale || 1) * dt;
         game.shakeIntensity = Math.max(game.shakeIntensity, 0.15);
         if (run.thorns > 0) {
@@ -4500,14 +4999,14 @@ function update(dt) {
   }
 
   // ---- is Vex still standing? (claws and blasts both land here) ----
-  if (game.hp <= 0) {
+  if (game.hp <= 0 && !game.down) {
     if (run.secondWind > 0) {
       run.secondWind = 0;
       game.hp = Math.ceil(game.maxHp / 2);
       // getting up clears the ground around her
       spawnRadExplosion(vex.position.clone().setY(1));
       sfxExplosion();
-      for (const o of game.enemies.slice()) {
+      for (const o of (net.role === 'guest' ? [] : game.enemies.slice())) {
         const od = o.mesh.position.distanceTo(vex.position);
         if (od < 6) { o.hp -= 6; o.hitFlash = 0.3; if (o.hp <= 0) killEnemy(o, 'blast'); }
       }
@@ -4516,12 +5015,15 @@ function update(dt) {
       dlg.style.display = 'block';
       dialogueTimer = 2;
       updateHUD();
+    } else if (netCoop()) {
+      goDown();
     } else {
       updateHUD();
       gameOver();
       return;
     }
   }
+  if (net.role !== 'solo' && coopDownStep(dt)) return;
 
   // ---- pickups update ----
   const focusPos = player.inVehicle ? truckState.position : vex.position;
@@ -4534,7 +5036,15 @@ function update(dt) {
     p.lifetime -= dt;
     const dx = p.mesh.position.x - focusPos.x;
     const dz = p.mesh.position.z - focusPos.z;
-    if (Math.hypot(dx, dz) < pickRad) {
+    if (net.role === 'guest') continue;                 // the host decides who picked what up
+    if (net.role === 'host' && net.mateOn && !mate.down &&
+        Math.hypot(p.mesh.position.x - mate.pos.x, p.mesh.position.z - mate.pos.z) < 1.4 * mate.pr) {
+      net.out.push({ am: 1 });
+      scene.remove(p.mesh);
+      game.pickups.splice(i, 1);
+      continue;
+    }
+    if (!game.down && Math.hypot(dx, dz) < pickRad) {
       weapon.pistolAmmo = Math.min(run.ammoMax, weapon.pistolAmmo + run.ammoPerPickup);
       scene.remove(p.mesh);
       game.pickups.splice(i, 1);
@@ -4643,6 +5153,7 @@ function update(dt) {
 function loop() {
   const dt = Math.min(clock.getDelta(), 0.05);
   update(dt);
+  netTick(dt);
   applyLightBudget(player.inVehicle ? truckState.position : vex.position);
   renderer.render(scene, camera);
   tickPerf();
