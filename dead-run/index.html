@@ -2452,12 +2452,15 @@ function loadVexModel() {
 // turn `bone` so its length axis (+Y on a Mixamo rig) points along a world direction
 function aimBone(bone, dirWorld) {
   bone.parent.updateWorldMatrix(true, false);
-  bone.parent.getWorldQuaternion(_q1);
-  _q2.copy(_q1).multiply(bone.quaternion);            // current world orientation
+  // Hex's thickened bones put non-uniform scale in this chain, and a rotation read back out
+  // of a sheared matrix is not unit length. Left alone, that error multiplied into the bone
+  // every frame and the arm grew without limit, so every quaternion here is normalised.
+  bone.parent.getWorldQuaternion(_q1).normalize();
+  _q2.copy(_q1).multiply(bone.quaternion).normalize(); // current world orientation
   _v4.copy(_Y).applyQuaternion(_q2).normalize();
   _q3.setFromUnitVectors(_v4, dirWorld);
   _q2.premultiply(_q3);
-  bone.quaternion.copy(_q1.invert().multiply(_q2));
+  bone.quaternion.copy(_q1.invert().multiply(_q2)).normalize();
   bone.updateWorldMatrix(false, false);
 }
 
@@ -2480,7 +2483,9 @@ function solveArm(upper, fore, hand, target, pole) {
   aimBone(upper, d1);
   aimBone(fore, d2);
   aimBone(hand, d2);
-  return vex.worldToLocal(handPos);                    // where the hand actually ended up
+  // report where the hand really is, so the weapon sits in it even when the solve is inexact
+  hand.updateWorldMatrix(true, false);
+  return vex.worldToLocal(hand.getWorldPosition(handPos));
 }
 
 const POSE = {
